@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lantern Lane — Spot the Difference</title>
+<style>
+  html,body{margin:0;padding:0;background:#141021;font-family:Georgia,'Times New Roman',serif;color:#f5ead2}
+  #wrap{width:1280px;margin:0 auto;padding:10px 0 6px}
+  header{display:flex;align-items:center;justify-content:space-between;padding:2px 14px 8px}
+  h1{font-size:30px;margin:0;letter-spacing:1px;color:#ffd98a;text-shadow:0 2px 0 #5a2d12}
+  h1 small{display:block;font-size:13px;color:#cdb8e8;letter-spacing:3px;text-transform:uppercase}
+  #hud{display:flex;gap:10px;align-items:center;font-size:17px}
+  .pill{background:#2a1c44;border:2px solid #6b4fa1;border-radius:999px;padding:5px 16px;min-width:86px;text-align:center}
+  .pill b{color:#ffd98a;font-size:20px}
+  button{background:#7a3b2e;color:#ffe9c4;border:2px solid #ffb35c;border-radius:999px;
+    font-family:inherit;font-size:16px;padding:6px 18px;cursor:pointer}
+  button:hover{background:#96503c}
+  #stage{position:relative;width:1280px;height:600px}
+  canvas{position:absolute;left:0;top:0;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.55)}
+  #msg{height:34px;text-align:center;font-size:19px;color:#ffe9c4;padding-top:6px}
+  #msg .bad{color:#ff9d8a}
+  footer{text-align:center;color:#9d8bc0;font-size:14px;padding:2px 0 8px}
+  kbd{background:#2a1c44;border:1px solid #6b4fa1;border-bottom-width:3px;border-radius:5px;padding:0 6px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <h1>Lantern Lane<small>spot the difference</small></h1>
+    <div id="hud">
+      <div class="pill" id="levelPill">Level <b>1</b></div>
+      <div class="pill" id="foundPill">Found <b>0/7</b></div>
+      <div class="pill" id="leftPill">Left <b>7</b></div>
+      <div class="pill" id="timePill">Time <b>0:00</b></div>
+      <div class="pill" id="scorePill">Score <b>0</b></div>
+      <button id="hintBtn" type="button">Hint</button>
+      <button id="nextBtn" type="button">Next scene</button>
+    </div>
+  </header>
+  <div id="stage"><canvas id="cv" width="1280" height="600"></canvas></div>
+  <div id="msg">Two pictures, one lane. Click a spot that differs between left and right.</div>
+  <footer><kbd>←→↑↓</kbd> move the ring &nbsp; <kbd>Enter</kbd> guess &nbsp; <kbd>H</kbd> hint (−40) &nbsp; <kbd>N</kbd> next scene &nbsp;·&nbsp; wrong clicks cost 25 points and 5 seconds</footer>
+</div>
+<script>
+'use strict';
+/* Lantern Lane — an original spot-the-difference game.
+   Three hand-built scenes (dusk lane, harbour morning, garden noon),
+   each drawn procedurally on canvas. The right picture is the same
+   scene with a set of deliberate differences applied: recolours,
+   missing objects, extra objects and moved objects. */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = 1280, H = 600, PW = 624, PH = 560, PY = 20;
+const LX = 8, RX = W - PW - 8;
+
+/* ---------- deterministic rng so both pictures match ---------- */
+function rng(seed){ let s = seed >>> 0; return function(){
+  s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+
+/* ---------- scene palettes ---------- */
+const LEVELS = [
+  { name:'Lantern Lane at Dusk', seed: 1103,
+    sky:['#2b1b4d','#7a3560','#e8845c'], ground:'#3a2440', road:'#54304e',
+    sun:'#ffd98a', sunY:120, building:['#5a3358','#6e3a52','#4a2c50','#7a4258','#553064'],
+    roof:'#2e1a38', winLit:'#ffca6a', winDark:'#33203f', tree:'#2f5d46', trunk:'#4a2e22',
+    lamp:'#ffb35c', accent:'#ff7a59', water:null },
+  { name:'Harbour Morning', seed: 2207,
+    sky:['#8fd0e8','#cfeef2','#fdf3d8'], ground:'#7a9a6a', road:'#c9b18a',
+    sun:'#fff3b0', sunY:86, building:['#e8dcc4','#d9e4ea','#f2e2c4','#e2d4e8','#d4ead9'],
+    roof:'#8a5a44', winLit:'#7ab8d4', winDark:'#5a7a8a', tree:'#4a8a52', trunk:'#6a4a30',
+    lamp:'#e8845c', accent:'#e85c4a', water:'#4a9ab8' },
+  { name:'Garden Noon', seed: 3313,
+    sky:['#6ec6f2','#b8e8f8','#eafbe8'], ground:'#58a85c', road:'#d9c49a',
+    sun:'#fff8c8', sunY:70, building:['#f2e8d4','#e8f2e2','#f8ecd9','#e2ecf8','#f2e2ea'],
+    roof:'#a85c44', winLit:'#8ac6e8', winDark:'#5a7a6a', tree:'#2f8a44', trunk:'#5a3d26',
+    lamp:'#ff9a3c', accent:'#e84a7a', water:null }
+];
+
+/* Differences: id, level, x/y in picture space, radius, label.
+   drawScene() consults the active set when painting the right side. */
+const DIFFS = [
+  /* level 1 — dusk lane (7) */
+  {id:'moon',    lv:0, x:520, y:74,  r:34, label:'the moon grew a crescent bite'},
+  {id:'lantern', lv:0, x:312, y:228, r:30, label:'one lantern changed colour'},
+  {id:'cat',     lv:0, x:150, y:468, r:34, label:'the cat slipped away'},
+  {id:'sign',    lv:0, x:452, y:300, r:36, label:'the shop sign lost its star'},
+  {id:'window',  lv:0, x:36,  y:314, r:30, label:'a window went dark'},
+  {id:'bike',    lv:0, x:540, y:486, r:40, label:'the bicycle gained a basket of flowers'},
+  {id:'bird',    lv:0, x:210, y:120, r:30, label:'a third bird joined the wire'},
+  /* level 2 — harbour morning (9) */
+  {id:'sail',    lv:1, x:500, y:355, r:40, label:'the sail turned striped'},
+  {id:'flag',    lv:1, x:54,  y:106, r:30, label:'the harbour flag flipped colour'},
+  {id:'gull',    lv:1, x:330, y:96,  r:30, label:'one gull is missing'},
+  {id:'crate',   lv:1, x:211, y:505, r:36, label:'a crate of oranges appeared'},
+  {id:'lamp2',   lv:1, x:566, y:384, r:30, label:'the lamp post lost its lamp'},
+  {id:'awning',  lv:1, x:300, y:318, r:38, label:'the awning stripes swapped'},
+  {id:'buoy',    lv:1, x:563, y:452, r:30, label:'the buoy moved along the pier'},
+  {id:'chimney', lv:1, x:198, y:128, r:32, label:'chimney smoke rings vanished'},
+  {id:'dog',     lv:1, x:420, y:500, r:34, label:'the harbour dog changed spots'},
+  /* level 3 — garden noon (11) */
+  {id:'sunface', lv:2, x:92,  y:76,  r:36, label:'the sun put on sunglasses'},
+  {id:'rose',    lv:2, x:154, y:459, r:32, label:'the roses turned white'},
+  {id:'bee',     lv:2, x:362, y:228, r:28, label:'a bee joined the butterfly'},
+  {id:'fountain',lv:2, x:312, y:400, r:42, label:'the fountain spray grew taller'},
+  {id:'hat',     lv:2, x:478, y:430, r:32, label:'the scarecrow lost its hat'},
+  {id:'apple',   lv:2, x:520, y:250, r:34, label:'one apple ripened gold'},
+  {id:'kite',    lv:2, x:430, y:110, r:34, label:'the kite tail lost a bow'},
+  {id:'mushroom',lv:2, x:80,  y:512, r:30, label:'a mushroom sprouted by the path'},
+  {id:'bench',   lv:2, x:210, y:486, r:38, label:'the bench gained a cushion'},
+  {id:'cloud',   lv:2, x:250, y:84,  r:38, label:'a cloud shaped like a rabbit drifted in'},
+  {id:'snail',   lv:2, x:560, y:528, r:28, label:'the snail hurried further along'}
+];
+
+/* ---------- drawing helpers ---------- */
+function rr(c,x,y,w,h,r){ c.beginPath(); c.moveTo(x+r,y);
+  c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r);
+  c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); }
+function circ(c,x,y,r){ c.beginPath(); c.arc(x,y,r,0,Math.PI*2); }
+function tri(c,x1,y1,x2,y2,x3,y3){ c.beginPath(); c.moveTo(x1,y1);
+  c.lineTo(x2,y2); c.lineTo(x3,y3); c.closePath(); }
+
+/* ---------- one picture ---------- */
+function drawScene(c, ox, lv, diffs){
+  const P = LEVELS[lv], R = rng(P.seed);
+  const has = id => diffs.has(id);
+  c.save(); c.translate(ox, PY);
+  rr(c,0,0,PW,PH,14); c.clip();
+  /* sky */
+  const g = c.createLinearGradient(0,0,0,PH);
+  g.addColorStop(0,P.sky[0]); g.addColorStop(0.55,P.sky[1]); g.addColorStop(1,P.sky[2]);
+  c.fillStyle = g; c.fillRect(0,0,PW,PH);
+  /* stars on dusk */
+  if (lv === 0){ c.fillStyle = 'rgba(255,240,200,0.85)';
+    for (let i=0;i<70;i++){ const x=R()*PW, y=R()*220, r=R()*1.6+0.4;
+      circ(c,x,y,r); c.fill(); } }
+  /* sun / moon */
+  if (lv === 0){
+    c.fillStyle = '#f7e8c8'; circ(c,520,74,30); c.fill();
+    c.fillStyle = 'rgba(230,205,160,0.7)';
+    circ(c,510,64,6); c.fill(); circ(c,532,86,4); c.fill();
+    if (has('moon')){ c.fillStyle = P.sky[0]; circ(c,538,62,26); c.fill(); }
+  } else {
+    c.fillStyle = P.sun; circ(c, lv===2?92:540, P.sunY, 34); c.fill();
+    c.strokeStyle = 'rgba(255,220,120,0.8)'; c.lineWidth = 4;
+    for (let i=0;i<12;i++){ const a=i*Math.PI/6, cx=lv===2?92:540;
+      c.beginPath(); c.moveTo(cx+Math.cos(a)*42, P.sunY+Math.sin(a)*42);
+      c.lineTo(cx+Math.cos(a)*56, P.sunY+Math.sin(a)*56); c.stroke(); }
+    if (lv===2 && has('sunface')){
+      c.fillStyle = '#222'; rr(c,62,64,26,14,6); c.fill(); rr(c,96,64,26,14,6); c.fill();
+      c.fillRect(86,69,12,4);
+      c.strokeStyle = '#8a5a20'; c.lineWidth = 3;
+      c.beginPath(); c.arc(92,88,12,0.15*Math.PI,0.85*Math.PI); c.stroke();
+    }
+  }
+  /* clouds */
+  c.fillStyle = lv===0 ? 'rgba(90,50,90,0.55)' : 'rgba(255,255,255,0.92)';
+  const cloud = (x,y,s)=>{ circ(c,x,y,20*s); c.fill(); circ(c,x+24*s,y+4*s,16*s); c.fill();
+    circ(c,x-24*s,y+5*s,15*s); c.fill(); rr(c,x-38*s,y,76*s,16*s,8*s); c.fill(); };
+  cloud(120,70,1); cloud(330,52,0.8); cloud(470,110,0.7);
+  if (lv===2 && has('cloud')){ cloud(250,84,0.9);
+    c.fillStyle='rgba(255,255,255,0.95)';
+    circ(c,238,58,7); c.fill(); circ(c,256,54,6); c.fill(); }
+  /* birds on a wire */
+  c.strokeStyle = lv===0 ? '#1d1226' : '#3a4a55'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(0,108); c.quadraticCurveTo(PW/2,140,PW,104); c.stroke();
+  const bird = (x,y)=>{ c.fillStyle = lv===0 ? '#1d1226' : '#2c3e4a';
+    circ(c,x,y,7); c.fill(); tri(c,x+6,y-2,x+15,y,x+6,y+3); c.fill();
+    tri(c,x-6,y,x-16,y-7,x-14,y+4); c.fill(); };
+  bird(196,124); bird(232,128);
+  if (lv===0 && has('bird')) bird(210,120);
+  if (lv===1 && !has('gull')) bird(330,96);
+  if (lv===1) bird(368,104);
+  /* distant hills */
+  c.fillStyle = lv===0 ? '#40254a' : (lv===1 ? '#9ab8a0' : '#8ac68a');
+  c.beginPath(); c.moveTo(0,300);
+  for (let x=0;x<=PW;x+=40) c.lineTo(x, 292 - Math.sin(x*0.012+lv)*26 - R()*8);
+  c.lineTo(PW,PH); c.lineTo(0,PH); c.closePath(); c.fill();
+  /* buildings row */
+  const bw = [118,104,128,110,124]; let bx = 6;
+  for (let i=0;i<5;i++){
+    const w = bw[i], h = 210 + ((i*53+lv*31)%70), y = 430-h;
+    c.fillStyle = P.building[i]; c.fillRect(bx,y,w,h);
+    c.fillStyle = P.roof; tri(c,bx-6,y,bx+w/2,y-42,bx+w+6,y); c.fill();
+    if (lv===1 && i===1){ /* chimney + smoke */
+      c.fillStyle = '#9a6a52'; c.fillRect(bx+58,y-58,20,34);
+      if (!has('chimney')){ c.fillStyle='rgba(255,255,255,0.75)';
+        circ(c,bx+70,y-70,8); c.fill(); circ(c,bx+80,y-88,11); c.fill();
+        circ(c,bx+94,y-108,14); c.fill(); }
+    }
+    if (lv===1 && i===0){ /* harbour flag */
+      c.strokeStyle='#5a4632'; c.lineWidth=3;
+      c.beginPath(); c.moveTo(bx+30,y-40); c.lineTo(bx+30,y-96); c.stroke();
+      c.fillStyle = has('flag') ? '#2a7ab8' : '#e84a4a';
+      tri(c,bx+30,y-96,bx+74,y-84,bx+30,y-72); c.fill();
+    }
+    /* windows */
+    for (let wy=y+26; wy<410; wy+=52) for (let wx=bx+14; wx<bx+w-22; wx+=38){
+      const lit = R() > 0.42;
+      let dark = !lit;
+      if (lv===0 && i===0 && wx<bx+30 && wy>y+70 && wy<y+130 && has('window')) dark = true;
+      if (lv===0 && i===0 && wx<bx+30 && wy>y+70 && wy<y+130 && !has('window')) dark = false;
+      c.fillStyle = dark ? P.winDark : P.winLit;
+      rr(c,wx,wy,24,32,4); c.fill();
+      c.strokeStyle='rgba(0,0,0,0.25)'; c.lineWidth=2; c.stroke();
+      c.beginPath(); c.moveTo(wx+12,wy); c.lineTo(wx+12,wy+32); c.stroke();
+    }
+    /* door + awning on middle building */
+    if (i===2){
+      c.fillStyle = lv===0 ? '#2e1a38' : '#7a4a34';
+      rr(c,bx+w/2-20,368,40,62,16); c.fill();
+      c.fillStyle = '#ffd98a'; circ(c,bx+w/2+12,402,3.5); c.fill();
+      const cols = (lv===1 && has('awning')) ? ['#f2ead8','#e85c4a'] : ['#e85c4a','#f2ead8'];
+      for (let s=0;s<6;s++){ c.fillStyle = cols[s%2];
+        c.fillRect(bx+8+s*((w-16)/6), 330, (w-16)/6, 20); }
+      c.fillStyle='rgba(0,0,0,0.18)'; c.fillRect(bx+8,346,w-16,5);
+    }
+    bx += w + 4;
+  }
+  /* shop sign */
+  if (lv===0){
+    c.fillStyle = '#2e1a38'; rr(c,404,272,96,52,10); c.fill();
+    c.strokeStyle = '#ffb35c'; c.lineWidth = 3; rr(c,404,272,96,52,10); c.stroke();
+    c.fillStyle = '#ffd98a'; c.font = 'bold 21px Georgia'; c.textAlign='center';
+    c.fillText('TEA', 452, 296);
+    if (!has('sign')){ c.font='18px Georgia'; c.fillText('★',452,318); }
+    else { c.font='15px Georgia'; c.fillText('· · ·',452,318); }
+  }
+  /* lantern string */
+  c.strokeStyle='rgba(30,18,40,0.7)'; c.lineWidth=2;
+  c.beginPath(); c.moveTo(0,168); c.quadraticCurveTo(PW/2,224,PW,164); c.stroke();
+  for (let i=0;i<9;i++){
+    const t=i/8, x=26+t*(PW-52), y=168+Math.sin(t*Math.PI)*34;
+    const isDiff = lv===0 && i===4;
+    c.strokeStyle='rgba(30,18,40,0.7)';
+    c.beginPath(); c.moveTo(x,y); c.lineTo(x,y+12); c.stroke();
+    c.fillStyle = isDiff && has('lantern') ? '#4ad4c8'
+      : ['#ffb35c','#ff7a59','#ffd98a','#ff9a7a'][i%4];
+    if (lv>0) c.fillStyle = ['#ff9a7a','#ffd98a','#9ad4a8','#ffb35c'][i%4];
+    circ(c,x,y+26,13); c.fill();
+    c.fillStyle='rgba(255,255,255,0.35)'; circ(c,x-4,y+21,4); c.fill();
+    c.fillStyle='#8a4a2a'; c.fillRect(x-5,y+11,10,4); c.fillRect(x-5,y+37,10,4);
+  }
+  /* ground + road / water */
+  c.fillStyle = P.ground; c.fillRect(0,430,PW,PH-430);
+  if (P.water){
+    c.fillStyle = P.water; c.fillRect(0,404,PW,72);
+    c.strokeStyle='rgba(255,255,255,0.55)'; c.lineWidth=2;
+    for (let i=0;i<26;i++){ const x=R()*PW, y=412+R()*56;
+      c.beginPath(); c.moveTo(x,y); c.lineTo(x+16+R()*20,y); c.stroke(); }
+    c.fillStyle = '#a8845c'; c.fillRect(0,472,PW,PH-472);
+    c.strokeStyle='rgba(90,60,35,0.5)';
+    for (let x=0;x<PW;x+=46){ c.beginPath(); c.moveTo(x,472); c.lineTo(x,PH); c.stroke(); }
+    /* boat */
+    c.fillStyle = '#8a4a34'; c.beginPath();
+    c.moveTo(398,428); c.lineTo(548,428); c.lineTo(520,458); c.lineTo(424,458);
+    c.closePath(); c.fill();
+    c.strokeStyle='#5a4632'; c.lineWidth=4;
+    c.beginPath(); c.moveTo(472,428); c.lineTo(472,286); c.stroke();
+    if (has('sail')){
+      for (let s=0;s<5;s++){ c.fillStyle = s%2 ? '#f2ead8' : '#e85c4a';
+        c.beginPath(); c.moveTo(472,292+s*26); c.lineTo(472,318+s*26);
+        c.lineTo(472+ (62-s*11), 318+s*26); c.closePath(); c.fill(); }
+    } else {
+      c.fillStyle='#f7f0dc'; tri(c,472,290,472,424,540,424); c.fill();
+      c.fillStyle='#e8dcc0'; tri(c,472,300,472,424,414,424); c.fill();
+    }
+    /* buoy */
+    const buoyX = has('buoy') ? 540 : 586;
+    c.fillStyle='#e84a4a'; circ(c,buoyX,452,13); c.fill();
+    c.fillStyle='#f2ead8'; c.fillRect(buoyX-13,448,26,7);
+    /* crates */
+    c.fillStyle='#b8895a'; c.fillRect(168,486,52,40); c.fillRect(196,452,46,38);
+    c.strokeStyle='#7a5a36'; c.lineWidth=2;
+    c.strokeRect(168,486,52,40); c.strokeRect(196,452,46,38);
+    if (has('crate')){
+      c.fillStyle='#a87444'; c.fillRect(186,500,50,34); c.strokeRect(186,500,50,34);
+      c.fillStyle='#ff9a3c';
+      for (let i=0;i<5;i++){ circ(c,196+i*10,498,7); c.fill(); }
+    }
+    /* dog */
+    c.fillStyle='#e8dcc4'; rr(c,392,492,52,26,12); c.fill();
+    circ(c,448,490,14); c.fill();
+    c.fillStyle='#8a6a4a'; circ(c,442,480,7); c.fill();
+    if (has('dog')){ circ(c,408,502,8); c.fill(); circ(c,428,496,6); c.fill(); }
+    else { circ(c,418,506,7); c.fill(); }
+    c.strokeStyle='#e8dcc4'; c.lineWidth=6;
+    c.beginPath(); c.moveTo(392,498); c.quadraticCurveTo(376,486,382,472); c.stroke();
+    c.fillStyle='#222'; circ(c,454,488,2.6); c.fill();
+  } else {
+    c.fillStyle = P.road;
+    c.beginPath(); c.moveTo(190,PH); c.lineTo(300,430); c.lineTo(360,430);
+    c.lineTo(520,PH); c.closePath(); c.fill();
+    c.strokeStyle='rgba(255,240,200,0.35)'; c.lineWidth=3; c.setLineDash([16,14]);
+    c.beginPath(); c.moveTo(330,432); c.lineTo(356,PH); c.stroke(); c.setLineDash([]);
+  }
+  /* trees */
+  const tree = (x,y,s,apples)=>{
+    c.fillStyle=P.trunk; c.fillRect(x-6*s,y-58*s,12*s,58*s);
+    c.fillStyle=P.tree;
+    circ(c,x,y-92*s,40*s); c.fill(); circ(c,x-34*s,y-66*s,28*s); c.fill();
+    circ(c,x+34*s,y-66*s,28*s); c.fill();
+    c.fillStyle='rgba(255,255,255,0.14)'; circ(c,x-14*s,y-104*s,18*s); c.fill();
+    if (apples){ const R2=rng(77);
+      for (let i=0;i<9;i++){ const ax=x+(R2()-0.5)*76*s, ay=y-(58+R2()*58)*s;
+        c.fillStyle = (lv===2 && has('apple') && i===0) ? '#ffd23c' : '#e84a4a';
+        circ(c, lv===2&&i===0?520:ax, lv===2&&i===0?250:ay, 6*s); c.fill(); } }
+  };
+  tree(64,470,1,lv===2); tree(566,462,0.9,lv===2);
+  if (lv===2) tree(520,330,0.75,true);
+  /* lamp posts */
+  const lampPost = (x,withLamp)=>{
+    c.strokeStyle = lv===0 ? '#241430' : '#4a5a52'; c.lineWidth=5;
+    c.beginPath(); c.moveTo(x,512); c.lineTo(x,398); c.stroke();
+    if (withLamp){
+      c.fillStyle=P.lamp; circ(c,x,384,14); c.fill();
+      c.fillStyle='rgba(255,220,150,0.30)'; circ(c,x,384,26); c.fill();
+      c.fillStyle='#3a2a1a'; tri(c,x-16,376,x+16,376,x,362); c.fill();
+    }
+  };
+  lampPost(120,true);
+  lampPost(566, !(lv===1 && has('lamp2')));
+  if (lv===1) lampPost(566, !has('lamp2'));
+  /* flowers + grass tufts */
+  const R3 = rng(P.seed+9);
+  for (let i=0;i<60;i++){
+    const x=R3()*PW, y=446+R3()*104;
+    c.strokeStyle = lv===0 ? '#3f7a54' : '#3f9a4e'; c.lineWidth=2;
+    c.beginPath(); c.moveTo(x,y); c.lineTo(x-3,y-9); c.moveTo(x,y);
+    c.lineTo(x+3,y-10); c.stroke();
+    if (R3()>0.55){ c.fillStyle=['#ff9ac4','#ffd98a','#c49aff','#ff8a7a'][i%4];
+      circ(c,x,y-12,3.4); c.fill(); }
+  }
+  /* level dressing */
+  if (lv===0){
+    /* cat on a wall */
+    c.fillStyle='#4a2c50'; c.fillRect(96,486,120,16);
+    if (!has('cat')){
+      c.fillStyle='#1d1226';
+      rr(c,128,452,46,26,13); c.fill(); circ(c,176,450,15); c.fill();
+      tri(c,164,440,168,424,176,438); c.fill();
+      tri(c,178,438,186,424,190,442); c.fill();
+      c.strokeStyle='#1d1226'; c.lineWidth=7;
+      c.beginPath(); c.moveTo(128,462); c.quadraticCurveTo(104,452,110,428); c.stroke();
+      c.fillStyle='#ffd98a'; circ(c,172,448,2.6); c.fill(); circ(c,182,448,2.6); c.fill();
+    }
+    /* bicycle */
+    c.strokeStyle='#e8dcc4'; c.lineWidth=4;
+    circ(c,506,512,24); c.stroke(); circ(c,576,512,24); c.stroke();
+    c.beginPath(); c.moveTo(506,512); c.lineTo(536,472); c.lineTo(576,512);
+    c.lineTo(524,512); c.lineTo(536,472); c.moveTo(536,472); c.lineTo(566,470);
+    c.stroke();
+    c.fillStyle='#8a4a34'; rr(c,524,462,26,8,4); c.fill();
+    if (has('bike')){
+      c.fillStyle='#b8895a'; c.fillRect(556,452,34,24);
+      c.fillStyle='#ff9ac4'; circ(c,564,450,7); c.fill(); circ(c,578,446,7); c.fill();
+      c.fillStyle='#ffd98a'; circ(c,571,442,6); c.fill();
+    }
+  }
+  if (lv===2){
+    /* fountain */
+    c.fillStyle='#b8ccd4'; rr(c,252,452,120,26,10); c.fill();
+    c.fillStyle='#8ac6e8'; rr(c,260,448,104,14,7); c.fill();
+    c.fillStyle='#9ab4be'; c.fillRect(304,402,16,50);
+    circ(c,312,398,17); c.fill();
+    c.strokeStyle='rgba(140,210,245,0.9)'; c.lineWidth=3;
+    const tall = has('fountain') ? 74 : 42;
+    for (const dx of [-44,-22,0,22,44]){
+      c.beginPath(); c.moveTo(312,392);
+      c.quadraticCurveTo(312+dx*0.6, 392-tall, 312+dx, 448); c.stroke(); }
+    /* rose bed */
+    c.fillStyle='#2f7a3e'; rr(c,96,442,116,34,16); c.fill();
+    const R4=rng(55);
+    for (let i=0;i<12;i++){ const x=108+R4()*92, y=448+R4()*22;
+      c.fillStyle = has('rose') ? '#ffffff' : '#e84a7a';
+      circ(c,x,y,7); c.fill();
+      c.fillStyle = has('rose') ? '#e8d8a8' : '#b82a54'; circ(c,x,y,3); c.fill(); }
+    /* scarecrow */
+    c.strokeStyle='#7a5a36'; c.lineWidth=6;
+    c.beginPath(); c.moveTo(478,528); c.lineTo(478,448); c.stroke();
+    c.beginPath(); c.moveTo(438,472); c.lineTo(518,472); c.stroke();
+    c.fillStyle='#e8845c'; rr(c,456,452,44,52,8); c.fill();
+    c.fillStyle='#f2d8a8'; circ(c,478,440,17); c.fill();
+    c.fillStyle='#222'; circ(c,472,438,2.4); c.fill(); circ(c,484,438,2.4); c.fill();
+    if (!has('hat')){
+      c.fillStyle='#ffd23c'; c.fillRect(448,424,60,8);
+      rr(c,462,402,32,24,6); c.fill();
+    }
+    /* kite */
+    c.fillStyle='#e84a7a'; tri(c,430,78,462,110,430,148); c.fill();
+    c.fillStyle='#ffb35c'; tri(c,430,78,398,110,430,148); c.fill();
+    c.strokeStyle='rgba(60,60,60,0.6)'; c.lineWidth=2;
+    c.beginPath(); c.moveTo(430,148); c.quadraticCurveTo(410,196,428,238); c.stroke();
+    const bows = has('kite') ? 2 : 3;
+    c.fillStyle='#4ad4c8';
+    for (let i=0;i<bows;i++){ const y=168+i*28;
+      tri(c,420-i*2,y,436-i*2,y+8,420-i*2,y+16); c.fill(); }
+    /* butterfly + bee */
+    c.fillStyle='#c49aff';
+    circ(c,352,202,10); c.fill(); circ(c,372,202,10); c.fill();
+    circ(c,354,216,8); c.fill(); circ(c,370,216,8); c.fill();
+    c.fillStyle='#3a2a4a'; rr(c,359,194,6,30,3); c.fill();
+    if (has('bee')){
+      c.fillStyle='#ffd23c'; circ(c,360,244,10); c.fill();
+      c.fillStyle='#222'; c.fillRect(356,235,5,18); c.fillRect(365,236,4,16);
+      c.fillStyle='rgba(255,255,255,0.8)'; circ(c,360,230,7); c.fill();
+    }
+    /* bench + cushion */
+    c.fillStyle='#8a5a3a'; c.fillRect(160,486,104,10); c.fillRect(160,462,104,9);
+    c.fillRect(168,496,10,30); c.fillRect(246,496,10,30);
+    if (has('bench')){ c.fillStyle='#e84a7a'; rr(c,186,468,52,20,8); c.fill(); }
+    /* mushroom */
+    if (has('mushroom')){
+      c.fillStyle='#f2ead8'; c.fillRect(74,508,12,20);
+      c.fillStyle='#e84a4a'; c.beginPath(); c.arc(80,510,20,Math.PI,0); c.fill();
+      c.fillStyle='#fff'; circ(c,70,500,4); c.fill(); circ(c,90,496,3.4); c.fill();
+    }
+    /* snail */
+    const sx = has('snail') ? 560 : 512;
+    c.fillStyle='#c49aff'; rr(c,sx-22,526,44,12,6); c.fill();
+    c.fillStyle='#ff9a7a'; circ(c,sx-4,518,14); c.fill();
+    c.strokeStyle='#b85c3a'; c.lineWidth=2.4;
+    c.beginPath(); c.arc(sx-4,518,8,0,Math.PI*1.6); c.stroke();
+  }
+  /* frame */
+  c.strokeStyle='rgba(255,217,138,0.85)'; c.lineWidth=3;
+  rr(c,2,2,PW-4,PH-4,13); c.stroke();
+  c.restore();
+}
+
+/* ---------- game state ---------- */
+const params = new URLSearchParams(location.search);
+let level = Math.min(2, Math.max(0, parseInt(params.get('level')||'0',10)||0));
+let found = new Set(), score = 0, mistakes = 0, hints = 0;
+let startAt = Date.now(), penaltySec = 0, finished = false;
+let ring = {x:312, y:280}, pulses = [], shake = 0, hintMark = null;
+const diffsOf = lv => DIFFS.filter(d=>d.lv===lv);
+
+function fmtTime(s){ return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+function elapsed(){ return Math.floor((Date.now()-startAt)/1000)+penaltySec; }
+
+function draw(){
+  ctx.fillStyle = '#141021'; ctx.fillRect(0,0,W,H);
+  const active = new Set(diffsOf(level).map(d=>d.id));
+  drawScene(ctx, LX, level, new Set());
+  drawScene(ctx, RX, level, active);
+  /* labels */
+  ctx.font='bold 17px Georgia'; ctx.textAlign='center';
+  ctx.fillStyle='rgba(20,16,33,0.72)';
+  rr(ctx,LX+PW/2-92,PY+10,184,28,14); ctx.fill();
+  rr(ctx,RX+PW/2-92,PY+10,184,28,14); ctx.fill();
+  ctx.fillStyle='#ffd98a';
+  ctx.fillText(LEVELS[level].name, LX+PW/2, PY+30);
+  ctx.fillText('Find '+diffsOf(level).length+' differences', RX+PW/2, PY+30);
+  /* found markers on both pictures */
+  for (const d of diffsOf(level)) if (found.has(d.id)){
+    for (const ox of [LX,RX]){
+      ctx.strokeStyle='#7dff8a'; ctx.lineWidth=4;
+      circ(ctx, ox+d.x, PY+d.y, d.r); ctx.stroke();
+      ctx.strokeStyle='rgba(255,255,255,0.85)'; ctx.lineWidth=1.6;
+      circ(ctx, ox+d.x, PY+d.y, d.r+4); ctx.stroke();
+      ctx.fillStyle='#7dff8a'; ctx.font='bold 20px Georgia';
+      ctx.fillText('✓', ox+d.x+d.r-2, PY+d.y-d.r+6);
+    }
+  }
+  /* hint marker */
+  if (hintMark && !found.has(hintMark.id)){
+    const p = 1 + Math.sin(Date.now()/160)*0.12;
+    ctx.strokeStyle='#ffd23c'; ctx.lineWidth=4; ctx.setLineDash([8,6]);
+    circ(ctx, RX+hintMark.x, PY+hintMark.y, hintMark.r*p+8); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  /* pulses */
+  pulses = pulses.filter(p=>Date.now()-p.t<650);
+  for (const p of pulses){
+    const k=(Date.now()-p.t)/650;
+    ctx.strokeStyle = p.good ? 'rgba(125,255,138,'+(1-k)+')' : 'rgba(255,110,90,'+(1-k)+')';
+    ctx.lineWidth=4; circ(ctx,p.x,p.y,10+k*44); ctx.stroke();
+    if (!p.good){ ctx.strokeStyle='rgba(255,110,90,'+(1-k)+')';
+      ctx.beginPath();
+      ctx.moveTo(p.x-11,p.y-11); ctx.lineTo(p.x+11,p.y+11);
+      ctx.moveTo(p.x+11,p.y-11); ctx.lineTo(p.x-11,p.y+11); ctx.stroke(); }
+  }
+  /* keyboard ring */
+  ctx.strokeStyle='rgba(255,255,255,0.9)'; ctx.lineWidth=2.4; ctx.setLineDash([6,5]);
+  circ(ctx, RX+ring.x, PY+ring.y, 22); ctx.stroke(); ctx.setLineDash([]);
+  if (finished){
+    ctx.fillStyle='rgba(16,10,28,0.66)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#ffd98a'; ctx.font='bold 54px Georgia'; ctx.textAlign='center';
+    ctx.fillText('Scene complete!', W/2, 258);
+    ctx.fillStyle='#f5ead2'; ctx.font='26px Georgia';
+    ctx.fillText('Time '+fmtTime(elapsed())+'   ·   Mistakes '+mistakes+
+      '   ·   Hints '+hints+'   ·   Score '+score, W/2, 308);
+    ctx.font='21px Georgia'; ctx.fillStyle='#cdb8e8';
+    ctx.fillText(level<2 ? 'Press N or Next scene for the next picture pair.'
+                         : 'You cleared all three scenes. Press N to play again.', W/2, 350);
+  }
+  updateHud();
+}
+function updateHud(){
+  const total = diffsOf(level).length;
+  document.getElementById('levelPill').innerHTML = 'Level <b>'+(level+1)+'</b>';
+  document.getElementById('foundPill').innerHTML = 'Found <b>'+found.size+'/'+total+'</b>';
+  document.getElementById('leftPill').innerHTML = 'Left <b>'+(total-found.size)+'</b>';
+  document.getElementById('timePill').innerHTML = 'Time <b>'+fmtTime(elapsed())+'</b>';
+  document.getElementById('scorePill').innerHTML = 'Score <b>'+score+'</b>';
+}
+function say(html){ document.getElementById('msg').innerHTML = html; }
+
+function guess(px, py){
+  if (finished) return;
+  /* px,py in picture space (either side counts) */
+  let best=null, bd=1e9;
+  for (const d of diffsOf(level)){
+    if (found.has(d.id)) continue;
+    const dist = Math.hypot(px-d.x, py-d.y);
+    if (dist < d.r+14 && dist < bd){ bd=dist; best=d; }
+  }
+  const sx = RX+px, sy = PY+py;
+  if (best){
+    found.add(best.id); score += 100;
+    pulses.push({x:sx,y:sy,t:Date.now(),good:true});
+    pulses.push({x:LX+best.x,y:PY+best.y,t:Date.now(),good:true});
+    if (hintMark && hintMark.id===best.id) hintMark=null;
+    const left = diffsOf(level).length - found.size;
+    if (left===0){
+      finished = true;
+      score += Math.max(0, 300 - elapsed()*2);
+      say('All differences found — lovely spotting!');
+    } else say('Found it: '+best.label+'. <b>'+left+'</b> to go.');
+  } else {
+    mistakes++; score = Math.max(0, score-25); penaltySec += 5;
+    pulses.push({x:sx,y:sy,t:Date.now(),good:false});
+    say('<span class="bad">Not there — that part matches.</span> −25 points, +5 seconds.');
+  }
+  draw();
+}
+function nextLevel(){
+  level = (level+1)%3; found = new Set(); mistakes = 0; hints = 0;
+  startAt = Date.now(); penaltySec = 0; finished = false; hintMark = null;
+  ring = {x:312,y:280};
+  say(LEVELS[level].name+': find '+diffsOf(level).length+' differences.');
+  draw();
+}
+function hint(){
+  const left = diffsOf(level).filter(d=>!found.has(d.id));
+  if (!left.length || finished) return;
+  hintMark = left[Math.floor(Math.random()*left.length)];
+  hints++; score = Math.max(0, score-40);
+  say('Hint: look inside the dashed ring on the right picture. (−40)');
+  draw();
+}
+cv.addEventListener('click', e=>{
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX-r.left)*(W/r.width), y = (e.clientY-r.top)*(H/r.height);
+  let px=null;
+  if (x>=LX && x<LX+PW) px = x-LX;
+  else if (x>=RX && x<RX+PW) px = x-RX;
+  if (px===null || y<PY || y>PY+PH) return;
+  ring = {x:px, y:y-PY};
+  guess(px, y-PY);
+});
+document.getElementById('hintBtn').addEventListener('click', hint);
+document.getElementById('nextBtn').addEventListener('click', nextLevel);
+addEventListener('keydown', e=>{
+  const step = e.shiftKey ? 42 : 16;
+  if (e.key==='ArrowLeft') ring.x = Math.max(8, ring.x-step);
+  else if (e.key==='ArrowRight') ring.x = Math.min(PW-8, ring.x+step);
+  else if (e.key==='ArrowUp') ring.y = Math.max(8, ring.y-step);
+  else if (e.key==='ArrowDown') ring.y = Math.min(PH-8, ring.y+step);
+  else if (e.key==='Enter' || e.key===' '){ guess(ring.x, ring.y); e.preventDefault(); return; }
+  else if (e.key==='h' || e.key==='H'){ hint(); return; }
+  else if (e.key==='n' || e.key==='N'){ nextLevel(); return; }
+  else return;
+  e.preventDefault(); draw();
+});
+
+/* screenshot staging: ?shot=play|harbour|garden|done */
+const shot = params.get('shot');
+if (shot==='harbour') level = 1;
+if (shot==='garden') level = 2;
+if (shot){
+  const pre = {play:3, harbour:4, garden:5, done:99}[shot] || 0;
+  diffsOf(level).slice(0,pre).forEach(d=>found.add(d.id));
+  score = found.size*100 - 25; mistakes = 1;
+  startAt = Date.now() - 94000;
+  if (shot==='done'){ finished = true; score += 180; }
+  if (shot==='garden') hintMark = diffsOf(level)[pre] || null;
+  say('Found it — <b>'+(diffsOf(level).length-found.size)+'</b> differences still hiding.');
+}
+draw();
+setInterval(draw, 500);
+</script>
+</body>
+</html>
